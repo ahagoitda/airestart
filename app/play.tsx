@@ -23,7 +23,7 @@ import {
   regress,
   FREE_REGRESSION_LIMIT,
 } from '@/lib/story-engine';
-import { generateEpisode, isAiAvailable } from '@/lib/ai';
+import { generateEpisode, isAiReady } from '@/lib/ai';
 import { getChoicePercent, recordChoicePick } from '@/lib/stats';
 import { personalize } from '@/lib/presets';
 import { shareStory } from '@/lib/export';
@@ -76,10 +76,10 @@ export default function PlayScreen() {
   }, []);
 
   async function generateNext(current: StorySession, choice: Choice | null) {
-    if (!isAiAvailable()) {
+    if (!(await isAiReady())) {
       Alert.alert(
-        'AI 서버 미설정',
-        'EXPO_PUBLIC_API_URL이 설정되지 않아 AI 생성을 사용할 수 없습니다.',
+        'AI 미설정',
+        '설정 > AI 모델에서 API 키를 입력하거나 로컬 AI를 연결하면 실시간 생성을 쓸 수 있습니다.',
         [{ text: '확인', onPress: () => router.replace('/(tabs)') }],
       );
       return;
