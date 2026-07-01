@@ -17,6 +17,10 @@ export interface GenerateRequest {
   lastChoice: string | null;
   /** 직전 장면 끝부분 발췌 — 장소·시간·인물 연속성 유지용 */
   lastSceneExcerpt?: string | null;
+  /** 사용할 AI 제공자 id (providers.ts). 미지정 시 서버 기본값 */
+  provider?: string | null;
+  /** 제공자 기본 모델 대신 사용할 모델명 (선택) */
+  model?: string | null;
 }
 
 const PERSONA_LABELS: Record<string, string> = {

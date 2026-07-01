@@ -6,10 +6,19 @@ import type { UserProfile } from '@/types';
 import { loadProfile, resetAll } from '@/lib/story-engine';
 import { cancelPremium, purchasePremium, PREMIUM_PRICE_LABEL } from '@/lib/premium';
 import { STYLE_LABELS } from '@/lib/styles';
+import {
+  fetchProviders,
+  getSelectedProvider,
+  setSelectedProvider,
+  type AiProvider,
+} from '@/lib/providers';
 import { colors, spacing, typography } from '@/lib/theme';
 
 export default function SettingsScreen() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [providers, setProviders] = useState<AiProvider[]>([]);
+  const [defaultProvider, setDefaultProvider] = useState('');
+  const [selectedProvider, setSelected] = useState<string | null>(null);
 
   useFocusEffect(
     useCallback(() => {
@@ -17,11 +26,27 @@ export default function SettingsScreen() {
       void loadProfile().then((p) => {
         if (active) setProfile(p);
       });
+      void fetchProviders().then((list) => {
+        if (!active) return;
+        setProviders(list.providers);
+        setDefaultProvider(list.defaultProvider);
+      });
+      void getSelectedProvider().then((id) => {
+        if (active) setSelected(id);
+      });
       return () => {
         active = false;
       };
     }, []),
   );
+
+  // 실제 사용될 제공자 id (사용자 선택 우선, 없으면 서버 기본값)
+  const activeProvider = selectedProvider ?? defaultProvider;
+
+  const chooseProvider = (id: string) => {
+    setSelected(id);
+    void setSelectedProvider(id);
+  };
 
   const confirmReset = () => {
     Alert.alert('데이터 초기화', '프로필과 모든 회차 기록이 삭제됩니다.', [
@@ -117,6 +142,42 @@ export default function SettingsScreen() {
       </View>
 
       <View style={styles.section}>
+        <Text style={styles.sectionLabel}>AI 모델</Text>
+        {providers.length === 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardMeta}>
+              연결된 AI가 없습니다. 서버에 제공자 API 키(OpenAI·Grok·Gemma 등)를
+              설정하면 여기서 선택할 수 있습니다.
+            </Text>
+          </View>
+        ) : (
+          providers.map((p) => {
+            const isActive = p.id === activeProvider;
+            return (
+              <Pressable
+                key={p.id}
+                style={[styles.providerCard, isActive && styles.providerCardActive]}
+                onPress={() => chooseProvider(p.id)}
+              >
+                <View style={styles.providerHeader}>
+                  <Text style={styles.cardText}>{p.label}</Text>
+                  <View style={styles.providerBadges}>
+                    <Text style={p.isLocal ? styles.localBadge : styles.onlineBadge}>
+                      {p.isLocal ? '로컬' : '온라인'}
+                    </Text>
+                    {isActive && <Text style={styles.activeBadge}>사용 중</Text>}
+                  </View>
+                </View>
+                <Text style={styles.cardMeta}>
+                  {p.description} · {p.model}
+                </Text>
+              </Pressable>
+            );
+          })
+        )}
+      </View>
+
+      <View style={styles.section}>
         <Text style={styles.sectionLabel}>데이터</Text>
         <Pressable style={[styles.card, styles.dangerCard]} onPress={confirmReset}>
           <Text style={styles.dangerText}>모든 데이터 초기화</Text>
@@ -165,4 +226,50 @@ const styles = StyleSheet.create({
   premiumOutlineText: { color: colors.textMuted, fontWeight: '600', fontSize: 15 },
   dangerCard: { borderColor: colors.danger },
   dangerText: { color: colors.danger, fontSize: 15, fontWeight: '600' },
+  providerCard: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    padding: spacing.md,
+    gap: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  providerCardActive: { borderColor: colors.gold },
+  providerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  providerBadges: { flexDirection: 'row', gap: spacing.xs, alignItems: 'center' },
+  onlineBadge: {
+    color: colors.textMuted,
+    fontSize: 11,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
+  localBadge: {
+    color: colors.gold,
+    fontSize: 11,
+    borderWidth: 1,
+    borderColor: colors.goldDim,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
+  activeBadge: {
+    color: '#0A0A0A',
+    backgroundColor: colors.gold,
+    fontSize: 11,
+    fontWeight: '700',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
 });

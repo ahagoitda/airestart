@@ -1,6 +1,7 @@
 import type { Episode, StorySession } from '@/types';
 import { getCurrentScene } from '@/lib/story-engine';
 import { personalize } from '@/lib/presets';
+import { getSelectedProvider } from '@/lib/providers';
 
 // AI 실시간 생성 (프리미엄 전용).
 // API 키는 클라이언트에 두지 않고 Vercel Edge Function 프록시를 경유한다.
@@ -19,6 +20,8 @@ export interface GenerateRequest {
   lastChoice: string | null;
   /** 직전 장면 끝부분 발췌 — 다음 화가 자연스럽게 이어지도록 */
   lastSceneExcerpt: string | null;
+  /** 사용할 AI 제공자 id (미지정 시 서버 기본값) */
+  provider?: string | null;
 }
 
 export function isAiAvailable(): boolean {
@@ -34,6 +37,7 @@ export async function generateEpisode(session: StorySession): Promise<Episode> {
   const lastSceneExcerpt = scene
     ? personalize(scene.content, session.profile.name).slice(-EXCERPT_LENGTH)
     : null;
+  const provider = await getSelectedProvider();
   const body: GenerateRequest = {
     sessionId: session.id,
     profile: session.profile,
@@ -41,6 +45,7 @@ export async function generateEpisode(session: StorySession): Promise<Episode> {
     summary: session.summary,
     lastChoice,
     lastSceneExcerpt,
+    provider,
   };
   const res = await fetch(`${API_URL}/generate`, {
     method: 'POST',

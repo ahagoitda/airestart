@@ -6,7 +6,7 @@
 
 - **앱**: Expo (React Native + Expo Router), TypeScript, StyleSheet 다크 테마
 - **백엔드**: Supabase (익명 인증, DB, pgvector) — 미설정 시 로컬(AsyncStorage)만으로 동작
-- **AI**: OpenAI GPT-4o-mini (Vercel Edge Function 프록시 경유, 프리미엄 전용)
+- **AI**: 다중 제공자 지원 — OpenAI / Grok(xAI) / Gemma(Google AI) / Groq / 로컬 Ollama·LM Studio (Vercel Edge Function 프록시 경유, 설정에서 선택, 프리미엄 전용)
 
 ## 실행
 

@@ -3,10 +3,12 @@
 // 파이프라인 (빌드 스펙):
 //   1. RAG 검색: pgvector에서 관련 이전 이벤트 조회
 //   2. 컨텍스트 조립: 캐릭터 시트 + 요약 + RAG 결과 + 직전 장면 발췌
-//   3. LLM 호출 (gpt-4o-mini, structured output)
+//   3. LLM 호출 (제공자 선택 가능, structured output)
 //   4. Claude Haiku 일관성 검증 → 모순 발견 시 피드백과 함께 1회 재생성
 //
-// API 키는 이 서버의 환경변수에만 존재한다. 클라이언트에 절대 노출 금지.
+// 제공자(OpenAI/Grok/Gemma/Groq/로컬 Ollama·LM Studio)는 요청의 provider
+// 필드로 선택하며, 실제 접속 정보(baseUrl·키·모델)는 server/lib/providers.ts
+// 레지스트리에서 해석한다. API 키는 이 서버의 환경변수에만 존재한다.
 
 import {
   buildSystemPrompt,
@@ -16,15 +18,14 @@ import {
 import { saveStoryEvent, searchRelatedEvents } from '../lib/rag.js';
 import { checkConsistency, isConsistencyCheckEnabled } from '../lib/consistency.js';
 import { tryConsumeGeneration } from '../lib/limits.js';
+import {
+  getProviderApiKey,
+  resolveProvider,
+  type JsonMode,
+  type ProviderDef,
+} from '../lib/providers.js';
 
 export const config = { runtime: 'edge' };
-
-// LLM 제공자는 OpenAI 호환 API면 무엇이든 가능 — env로 교체한다.
-// 예) Groq 무료 티어: OPENAI_BASE_URL=https://api.groq.com/openai/v1, OPENAI_MODEL=llama-3.3-70b-versatile
-//     로컬 Ollama:    OPENAI_BASE_URL=http://localhost:11434/v1,      OPENAI_MODEL=qwen2.5:14b
-//     기본값:         OpenAI gpt-4o-mini
-const BASE_URL = process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
-const MODEL = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
 
 interface GeneratedEpisode {
   episodeNumber: number;
@@ -51,6 +52,8 @@ function isValidRequest(body: unknown): body is GenerateRequest {
     typeof b.summary === 'string' &&
     (b.lastChoice === null || typeof b.lastChoice === 'string') &&
     (b.lastSceneExcerpt == null || typeof b.lastSceneExcerpt === 'string') &&
+    (b.provider == null || typeof b.provider === 'string') &&
+    (b.model == null || typeof b.model === 'string') &&
     typeof p === 'object' &&
     p !== null &&
     typeof p.name === 'string' &&
@@ -60,69 +63,91 @@ function isValidRequest(body: unknown): body is GenerateRequest {
   );
 }
 
+/** 제공자의 구조화 출력 지원 수준에 따른 시도 순서 */
+function jsonModes(provider: ProviderDef): JsonMode[] {
+  return provider.supportsJsonSchema
+    ? ['json_schema', 'json_object', 'none']
+    : ['json_object', 'none'];
+}
+
+/** 선택한 JSON 모드에 맞는 response_format (none이면 undefined) */
+function responseFormat(mode: JsonMode): Record<string, unknown> | undefined {
+  if (mode === 'json_schema') return { type: 'json_schema', json_schema: episodeJsonSchema };
+  if (mode === 'json_object') return { type: 'json_object' };
+  return undefined;
+}
+
 /** OpenAI 호환 API 호출 → 에피소드 JSON. 실패 시 null. */
 async function generateOnce(
+  provider: ProviderDef,
+  model: string,
   apiKey: string,
   systemPrompt: string,
   userMessage: string,
 ): Promise<GeneratedEpisode | null> {
-  // json_schema를 지원하지 않는 호환 제공자(Groq/Ollama 일부)는 json_object로 폴백
-  for (const strict of [true, false]) {
-    const res = await fetch(`${BASE_URL}/chat/completions`, {
+  // json_schema 미지원 제공자(Gemma/Groq/로컬 일부)는 json_object → none 순으로 폴백
+  for (const mode of jsonModes(provider)) {
+    const format = responseFormat(mode);
+    // 구조화 출력을 못 쓰는 경우 프롬프트로 JSON 형태를 명시한다
+    const content =
+      mode === 'json_schema'
+        ? userMessage
+        : `${userMessage}\n\n반드시 다음 형태의 JSON만 출력(코드블록·설명 없이): {"episodeNumber": number, "title": string, "content": string, "choices": [{"id": string, "text": string, "isPremium": boolean} x3, 마지막만 isPremium true]}`;
+    const res = await fetch(`${provider.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: MODEL,
+        model,
         messages: [
           { role: 'system', content: systemPrompt },
-          {
-            role: 'user',
-            content: strict
-              ? userMessage
-              : `${userMessage}\n\n반드시 다음 형태의 JSON만 출력: {"episodeNumber": number, "title": string, "content": string, "choices": [{"id": string, "text": string, "isPremium": boolean} x3, 마지막만 isPremium true]}`,
-          },
+          { role: 'user', content },
         ],
-        response_format: strict
-          ? { type: 'json_schema', json_schema: episodeJsonSchema }
-          : { type: 'json_object' },
+        ...(format ? { response_format: format } : {}),
         temperature: 0.9,
         // 본문 700~1,200자 + 선택지 3개가 잘리지 않도록 여유 확보
         max_tokens: 3000,
       }),
     });
-    if (res.status === 400 && strict) {
-      // 제공자가 json_schema 미지원 → json_object로 재시도
+    if (res.status === 400) {
+      // 제공자가 이 response_format을 미지원 → 다음 모드로 재시도
+      console.warn(`[${provider.id}] response_format=${mode} 미지원, 폴백`);
       continue;
     }
     if (!res.ok) {
-      console.error('LLM 호출 실패:', res.status, await res.text());
+      console.error(`[${provider.id}] LLM 호출 실패:`, res.status, await res.text());
       return null;
     }
     const data = (await res.json()) as {
       choices: { message: { content: string } }[];
     };
-    const content = data.choices?.[0]?.message?.content;
-    if (!content) return null;
+    const raw = data.choices?.[0]?.message?.content;
+    if (!raw) return null;
     try {
-      return JSON.parse(content) as GeneratedEpisode;
+      return JSON.parse(stripCodeFence(raw)) as GeneratedEpisode;
     } catch {
+      // JSON 파싱 실패는 다음 모드로 넘어가도 소용없으므로 종료
+      console.error(`[${provider.id}] JSON 파싱 실패`);
       return null;
     }
   }
   return null;
 }
 
+/** 로컬·소형 모델이 종종 감싸는 ```json 코드블록을 벗겨낸다 */
+function stripCodeFence(s: string): string {
+  const t = s.trim();
+  if (t.startsWith('```')) {
+    return t.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  }
+  return t;
+}
+
 export default async function handler(request: Request): Promise<Response> {
   if (request.method !== 'POST') {
     return json({ error: 'POST만 지원합니다.' }, 405);
-  }
-
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    return json({ error: '서버에 OPENAI_API_KEY가 설정되지 않았습니다.' }, 500);
   }
 
   let body: unknown;
@@ -135,6 +160,21 @@ export default async function handler(request: Request): Promise<Response> {
     return json({ error: '요청 형식이 올바르지 않습니다.' }, 400);
   }
 
+  // 제공자 선택 (요청 없으면 서버 기본값). 설정 안 된 제공자면 거부.
+  const provider = resolveProvider(body.provider);
+  if (!provider) {
+    return json(
+      {
+        error: body.provider
+          ? `'${body.provider}' 제공자가 서버에 설정되지 않았습니다.`
+          : '사용 가능한 AI 제공자가 없습니다. 서버에 API 키를 설정해 주세요.',
+      },
+      body.provider ? 400 : 503,
+    );
+  }
+  const apiKey = getProviderApiKey(provider);
+  const model = body.model?.trim() || provider.defaultModel;
+
   // 폭주 방지: 일일 전체 생성 한도 (과금 하드 캡)
   if (!(await tryConsumeGeneration())) {
     return json(
@@ -143,15 +183,13 @@ export default async function handler(request: Request): Promise<Response> {
     );
   }
 
-  // RAG: 마지막 선택과 관련된 이전 사건 검색 (Supabase 미설정 시 빈 컨텍스트)
+  // RAG: 마지막 선택과 관련된 이전 사건 검색 (Supabase·임베딩 키 미설정 시 빈 컨텍스트)
   const ragQuery = body.lastChoice ?? body.summary;
-  const ragResults = await searchRelatedEvents(body.sessionId, ragQuery, apiKey).catch(
-    () => '',
-  );
+  const ragResults = await searchRelatedEvents(body.sessionId, ragQuery).catch(() => '');
   const systemPrompt = buildSystemPrompt(body, ragResults);
   const userMessage = `${body.currentEpisode}화를 작성해주세요.`;
 
-  let episode = await generateOnce(apiKey, systemPrompt, userMessage);
+  let episode = await generateOnce(provider, model, apiKey, systemPrompt, userMessage);
   if (!episode) {
     return json({ error: '에피소드 생성에 실패했습니다.' }, 502);
   }
@@ -165,7 +203,7 @@ export default async function handler(request: Request): Promise<Response> {
 
 [검수 피드백 — 이전 초고에서 발견된 모순. 반드시 수정해서 다시 쓸 것]
 ${check.problems.map((p) => `- ${p}`).join('\n')}`;
-      const retried = await generateOnce(apiKey, systemPrompt, retryMessage);
+      const retried = await generateOnce(provider, model, apiKey, systemPrompt, retryMessage);
       if (retried) episode = retried;
     }
   }
@@ -175,7 +213,6 @@ ${check.problems.map((p) => `- ${p}`).join('\n')}`;
     body.sessionId,
     episode.episodeNumber,
     `${episode.title}: ${episode.content}`,
-    apiKey,
   ).catch((e) => console.error('사건 저장 실패:', e));
 
   return json(episode);
