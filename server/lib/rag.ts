@@ -4,19 +4,26 @@
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const OPENAI_EMBEDDINGS_URL = 'https://api.openai.com/v1/embeddings';
-const EMBEDDING_MODEL = 'text-embedding-3-small'; // 1536차원
+// 임베딩은 채팅 제공자와 무관하게 항상 OpenAI 호환 임베딩 API를 쓴다.
+// (채팅을 Grok/Gemma/로컬로 바꿔도 RAG는 별도 키로 동작)
+const EMBEDDINGS_BASE_URL =
+  process.env.EMBEDDINGS_BASE_URL?.trim() || 'https://api.openai.com/v1';
+const EMBEDDING_MODEL =
+  process.env.EMBEDDINGS_MODEL?.trim() || 'text-embedding-3-small'; // 1536차원
+const EMBEDDINGS_KEY =
+  process.env.EMBEDDINGS_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim();
 
 export function isRagEnabled(): boolean {
-  return Boolean(SUPABASE_URL && SERVICE_KEY);
+  return Boolean(SUPABASE_URL && SERVICE_KEY && EMBEDDINGS_KEY);
 }
 
-async function embed(text: string, apiKey: string): Promise<number[] | null> {
-  const res = await fetch(OPENAI_EMBEDDINGS_URL, {
+async function embed(text: string): Promise<number[] | null> {
+  if (!EMBEDDINGS_KEY) return null;
+  const res = await fetch(`${EMBEDDINGS_BASE_URL}/embeddings`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${EMBEDDINGS_KEY}`,
     },
     body: JSON.stringify({ model: EMBEDDING_MODEL, input: text.slice(0, 4000) }),
   });
@@ -38,10 +45,9 @@ interface MatchedEvent {
 export async function searchRelatedEvents(
   sessionId: string,
   query: string,
-  openaiKey: string,
 ): Promise<string> {
   if (!isRagEnabled() || !query.trim()) return '';
-  const embedding = await embed(query, openaiKey);
+  const embedding = await embed(query);
   if (!embedding) return '';
 
   const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/match_story_events`, {
@@ -72,10 +78,9 @@ export async function saveStoryEvent(
   sessionId: string,
   episode: number,
   description: string,
-  openaiKey: string,
 ): Promise<void> {
   if (!isRagEnabled()) return;
-  const embedding = await embed(description, openaiKey);
+  const embedding = await embed(description);
 
   const res = await fetch(`${SUPABASE_URL}/rest/v1/story_events`, {
     method: 'POST',

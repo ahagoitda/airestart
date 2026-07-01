@@ -6,7 +6,7 @@
 
 - **앱**: Expo (React Native + Expo Router), TypeScript, StyleSheet 다크 테마
 - **백엔드**: Supabase (익명 인증, DB, pgvector) — 미설정 시 로컬(AsyncStorage)만으로 동작
-- **AI**: OpenAI GPT-4o-mini (Vercel Edge Function 프록시 경유, 프리미엄 전용)
+- **AI**: 다중 제공자 지원 — OpenAI / Grok(xAI) / Gemma(Google AI) / Groq / 로컬 Ollama·LM Studio (Vercel Edge Function 프록시 경유, 설정에서 선택, 프리미엄 전용)
 
 ## 실행
 
@@ -46,6 +46,22 @@ supabase/       DB 스키마 (schema.sql)
 | 선택지 | 2개 | 3개 (모험 선택지 해금) |
 | 회귀 루프 | 1회 | 무제한 |
 
+## AI 연결 (두 가지 방법)
+
+앱은 프록시 서버 없이도 동작한다. **설정 > AI 모델**에서 원하는 제공자를 골라 연결한다.
+
+1. **직접 연결 (BYOK)** — 프록시 불필요
+   - **온라인**(OpenAI / Grok(xAI) / Gemma(Google AI) / Groq): 본인 API 키를 붙여넣으면 끝.
+   - **로컬**(Ollama / LM Studio): 내 컴퓨터에서 실행 중이면 서버 주소만 맞추면 끝(키 불필요).
+   - 키·주소·모델은 이 기기에만 저장되고, 앱이 제공자 API를 직접 호출한다. 「연결 테스트」로 즉시 확인할 수 있다.
+2. **프록시 경유** — `EXPO_PUBLIC_API_URL` 설정 시
+   - 키를 기기에 두지 않고 서버(`server/`)에만 둔다. RAG(pgvector)·일관성 검증 등 서버 파이프라인을 함께 쓴다. 설정은 [`server/README.md`](server/README.md).
+
+> 직접 연결 설정이 있으면 그것을 우선 쓰고, 없으면 프록시로 폴백한다.
+
 ## 보안
 
-`.env`는 절대 커밋하지 않는다. OpenAI/Anthropic 키는 클라이언트가 아닌 Vercel 프록시에만 둔다. Supabase는 anon key만 사용하고 RLS로 접근을 제한한다.
+`.env`는 절대 커밋하지 않는다. Supabase는 anon key만 사용하고 RLS로 접근을 제한한다.
+
+- **프록시 경유**: OpenAI/Anthropic 등 API 키는 클라이언트가 아닌 서버(Vercel)에만 둔다.
+- **직접 연결(BYOK)**: 사용자가 입력한 키는 본인 기기(AsyncStorage)에만 저장되며 우리 서버로 전송되지 않는다. 로컬 AI는 키 없이 동작한다.
